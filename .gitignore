@@ -1,0 +1,30 @@
+# Binaries
+byakugan
+byakugan.exe
+js-analyser.exe
+
+# Output directories and scan results
+Project_*/
+Scan_*/
+*.sarif
+scan.json
+scan.ndjson
+report.md
+report.html
+request_templates.sh
+llm_context.md
+.scan_state.json
+
+# Go workspaces and build artifacts
+go.work
+*.test
+*.out
+
+# Test data
+test_js/
+
+# IDE and OS files
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db

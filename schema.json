@@ -1,0 +1,204 @@
+{
+  "name": "byakugan_scan",
+  "description": "Byakugan: a fast, zero-dependency JavaScript reconnaissance and static analysis engine. Crawls a URL (or reads a local directory/file) for JavaScript, downloads/loads it, and scans it for hardcoded secrets, discovered API endpoints, network indicators (IPs/URLs/internal hostnames), and vulnerability heuristics (SSRF, XSS, SQLi, open redirect, weak crypto, insecure storage, prototype pollution).",
+  "version": "1.0.0",
+  "author": "naruto",
+  "input_schema": {
+    "type": "object",
+    "properties": {
+      "target": {
+        "type": "string",
+        "description": "URL to crawl (http/https) or a local file/directory path to scan directly."
+      },
+      "local": {
+        "type": "boolean",
+        "default": false,
+        "description": "Force treating target as a local file/directory instead of a URL."
+      },
+      "types": {
+        "type": "array",
+        "items": {
+          "type": "string",
+          "enum": ["secrets", "endpoints", "network", "vulns"]
+        },
+        "description": "Which scanners to run. Omit or empty to run all four."
+      },
+      "severity": {
+        "type": "string",
+        "enum": ["info", "low", "medium", "high"],
+        "default": "info",
+        "description": "Minimum severity level for vulnerability findings to be included."
+      },
+      "dir": {
+        "type": "string",
+        "description": "Project directory to store downloaded JS files and reports. Auto-derived from the target host if omitted."
+      },
+      "output": {
+        "type": "string",
+        "description": "Explicit path for the primary findings file. Defaults to <dir>/scan.json (or scan.ndjson / results.sarif depending on format)."
+      },
+      "format": {
+        "type": "string",
+        "enum": ["json", "ndjson", "markdown", "sarif"],
+        "default": "json",
+        "description": "Primary findings output format. json/ndjson/sarif are machine-readable; markdown writes a human-readable report.md. report.html is always additionally generated unless no_html is set."
+      },
+      "generate_curls": {
+        "type": "boolean",
+        "default": false,
+        "description": "Also write request_templates.sh: one ready-to-run curl command per discovered endpoint."
+      },
+      "llm_context": {
+        "type": "boolean",
+        "default": false,
+        "description": "Also write llm_context.md: the enclosing code block (up to ~50 lines) around each secret/vuln finding, formatted for pasting into an LLM prompt."
+      },
+      "no_html": {
+        "type": "boolean",
+        "default": false,
+        "description": "Skip generating the self-contained report.html dashboard that is otherwise always produced."
+      },
+      "user_agent": {
+        "type": "string",
+        "description": "Custom User-Agent header for crawling/downloading. Defaults to a recent Chrome UA."
+      },
+      "proxy": {
+        "type": "string",
+        "description": "Upstream proxy URL for crawling/downloading, e.g. http://127.0.0.1:8080 (Burp/mitmproxy)."
+      },
+      "delay_ms": {
+        "type": "integer",
+        "minimum": 0,
+        "default": 0,
+        "description": "Politeness delay (plus jitter) in milliseconds applied before each HTTP request, to avoid rate-limit/WAF blocks."
+      },
+      "stdin_targets": {
+        "type": "array",
+        "items": { "type": "string" },
+        "description": "Additional URLs (or direct .js file URLs) to crawl/scan alongside target, equivalent to piping a target list on stdin — useful when chaining from gau/katana/subfinder."
+      },
+      "baseline": {
+        "type": "string",
+        "description": "Path to a prior scan.json; only findings that are new relative to it are reported (diff mode). Findings are matched by their deterministic 'id' fingerprint."
+      },
+      "fail_on": {
+        "type": "string",
+        "enum": ["info", "low", "medium", "high"],
+        "description": "Exit with code 2 if any vulnerability (by severity) or secret (by confidence) meets or exceeds this level. For CI/CD gating."
+      },
+      "config": {
+        "type": "string",
+        "description": "Path to a JSON config file with custom secret patterns. Auto-detects ./byakugan.json or ./.byakugan.json when omitted."
+      },
+      "verify": {
+        "type": "boolean",
+        "default": false,
+        "description": "Actively verify discovered secrets against their provider API (GitHub, Slack, Stripe) via live network calls. Only reports keys confirmed live as verified; sets each secret's 'verified' field."
+      }
+    },
+    "required": ["target"]
+  },
+  "output_schema": {
+    "type": "object",
+    "description": "Shape of scan.json / the 'data' field of each --format ndjson line's payload.",
+    "properties": {
+      "target": { "type": "string" },
+      "project_dir": { "type": "string" },
+      "schema_version": { "type": "string" },
+      "secrets": {
+        "type": "array",
+        "items": {
+          "type": "object",
+          "properties": {
+            "id": { "type": "string", "description": "Deterministic SHA-256 fingerprint of the finding." },
+            "type": { "type": "string" },
+            "match": { "type": "string" },
+            "file": { "type": "string", "description": "Original source path when a source map was recovered, else the compiled JS path." },
+            "line": { "type": "integer" },
+            "confidence": { "type": "string", "enum": ["low", "medium", "high"] },
+            "context": { "type": "string" },
+            "verified": { "type": "boolean", "description": "Present only when --verify ran: true if the key was confirmed live, false if rejected." }
+          }
+        }
+      },
+      "endpoints": {
+        "type": "array",
+        "items": {
+          "type": "object",
+          "properties": {
+            "path": { "type": "string" },
+            "method": { "type": "string" },
+            "params": { "type": "array", "items": { "type": "string" } },
+            "file": { "type": "string" },
+            "line": { "type": "integer" },
+            "curl": { "type": "string" }
+          }
+        }
+      },
+      "network": {
+        "type": "array",
+        "items": {
+          "type": "object",
+          "properties": {
+            "type": { "type": "string", "enum": ["ip", "url", "internal_hostname"] },
+            "value": { "type": "string" },
+            "file": { "type": "string" },
+            "line": { "type": "integer" }
+          }
+        }
+      },
+      "vulns": {
+        "type": "array",
+        "items": {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "enum": ["ssrf", "xss", "sqli", "open_redirect", "weak_crypto", "insecure_storage", "prototype_pollution"]
+            },
+            "sink": { "type": "string" },
+            "file": { "type": "string" },
+            "line": { "type": "integer" },
+            "context": { "type": "string" },
+            "severity": { "type": "string", "enum": ["info", "low", "medium", "high"] }
+          }
+        }
+      },
+      "metadata": {
+        "type": "object",
+        "properties": {
+          "version": { "type": "string" },
+          "started": { "type": "string", "format": "date-time" },
+          "completed": { "type": "string", "format": "date-time" },
+          "duration": { "type": "number" },
+          "status": { "type": "string", "enum": ["completed", "interrupted"] }
+        }
+      },
+      "statistics": {
+        "type": "object",
+        "properties": {
+          "js_files": { "type": "integer" },
+          "total_lines": { "type": "integer" },
+          "urls": { "type": "integer" },
+          "endpoints": { "type": "integer" },
+          "secrets": { "type": "integer" },
+          "scan_time": { "type": "number" }
+        }
+      },
+      "javascript_files": {
+        "type": "array",
+        "items": {
+          "type": "object",
+          "properties": {
+            "url": { "type": "string" },
+            "local_path": { "type": "string" },
+            "sha256": { "type": "string" },
+            "size": { "type": "integer" },
+            "lines": { "type": "integer" },
+            "minified": { "type": "boolean" }
+          }
+        }
+      }
+    }
+  }
+}
