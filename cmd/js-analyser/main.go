@@ -5,6 +5,8 @@ import (
 	"context"
 	"flag"
 	"fmt"
+	"net"
+	"net/http"
 	"net/url"
 	"os"
 	"os/signal"
@@ -172,6 +174,13 @@ func main() {
 		}
 	}
 
+	httpOpts := httpclient.DefaultOptions()
+	if userAgent != "" {
+		httpOpts.UserAgent = userAgent
+	}
+	httpOpts.Proxy = proxy
+	httpOpts.Delay = time.Duration(delayMs) * time.Millisecond
+	
 	if !isLocal && hasFetched {
 		if isatty() {
 			fmt.Printf("\n%s[!] Project folder '%s' already contains fetched JavaScript files.%s\n", console.Yellow, filepath.Base(projectDir), console.Reset)
@@ -186,6 +195,72 @@ func main() {
 		} else {
 			isLocal = true
 			target = jsDir
+		}
+	}
+
+	if !isLocal {
+		if !strings.HasPrefix(target, "http://") && !strings.HasPrefix(target, "https://") {
+			target = "https://" + target
+		}
+		console.PrintStep(fmt.Sprintf("Performing pre-flight accessibility check on %s...", target), "+")
+		
+		// Use a fast TCP dial (TCP Ping) to check if the web port is open.
+		// This is extremely fast and avoids issues where firewalls drop ICMP ping packets.
+		parsed, err := url.Parse(target)
+		if err == nil && parsed.Hostname() != "" {
+			hostname := parsed.Hostname()
+			port := parsed.Port()
+			if port == "" {
+				if parsed.Scheme == "https" {
+					port = "443"
+				} else {
+					port = "80"
+				}
+			}
+			
+			accessible := false
+			conn, err := net.DialTimeout("tcp", net.JoinHostPort(hostname, port), 5*time.Second)
+			if err == nil {
+				conn.Close()
+				accessible = true
+			}
+			
+			// Fallback to HTTP if strict TCP Dial fails (handles WAFs, load balancers, or IPv6 routing quirks)
+			if !accessible {
+				client := &http.Client{Timeout: 7 * time.Second}
+				
+				// Try HEAD first (fast)
+				req, _ := http.NewRequest("HEAD", target, nil)
+				req.Header.Set("User-Agent", httpOpts.UserAgent)
+				resp, err := client.Do(req)
+				if err == nil {
+					resp.Body.Close()
+					accessible = true
+				} else {
+					// Some servers explicitly reject HEAD requests, try GET as a last resort
+					req, _ = http.NewRequest("GET", target, nil)
+					req.Header.Set("User-Agent", httpOpts.UserAgent)
+					resp, err = client.Do(req)
+					if err == nil {
+						resp.Body.Close()
+						accessible = true
+					}
+				}
+			}
+			
+			if !accessible {
+				console.PrintStep(fmt.Sprintf("%s[!] Target %s is unreachable (TCP and HTTP checks failed).%s", console.Red, target, console.Reset), "!")
+				if hasFetched {
+					console.PrintStep(fmt.Sprintf("%s[!] Website is down, but previous local JS files exist in '%s'. Falling back to local scan.%s", console.Yellow, filepath.Base(projectDir), console.Reset), "!")
+					isLocal = true
+					target = jsDir
+				} else {
+					fmt.Printf("\n%s[!] Error: Target website is unreachable. Exiting.%s\n", console.Red, console.Reset)
+					os.Exit(1)
+				}
+			} else {
+				console.PrintStep("Target is reachable.", "+")
+			}
 		}
 	}
 
@@ -227,13 +302,6 @@ func main() {
 			}
 		}
 	}
-
-	httpOpts := httpclient.DefaultOptions()
-	if userAgent != "" {
-		httpOpts.UserAgent = userAgent
-	}
-	httpOpts.Proxy = proxy
-	httpOpts.Delay = time.Duration(delayMs) * time.Millisecond
 
 	engine := core.NewEngine(core.Config{
 		Target:        target,

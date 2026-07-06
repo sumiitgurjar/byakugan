@@ -12,10 +12,11 @@ import (
 // (keyed by SHA256) this scanner already finished in a prior, interrupted
 // run so resumed scans don't redo completed work.
 type RunContext struct {
-	Ctx         context.Context
-	OnProgress  func()
-	MarkDone    func(sha256 string)
-	AlreadyDone map[string]bool
+	Ctx            context.Context
+	OnProgress     func()
+	MarkDone       func(sha256 string)
+	AlreadyDone    map[string]bool
+	TargetBaseDomain string
 }
 
 // Done reports whether a document (by content hash) was already scanned by

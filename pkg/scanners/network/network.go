@@ -64,12 +64,26 @@ func (s *NetworkScanner) Scan(documents []*models.JSDocument, rc scanners.RunCon
 		matches := UrlRe.FindAllStringIndex(doc.Text, -1)
 		for _, m := range matches {
 			cleanUrl := strings.TrimRight(doc.Text[m[0]:m[1]], ".,;)\"']`")
-			addFinding("url", cleanUrl, m[0])
-
-			// Parse URL for internal hostnames & credentials
+			
+			// Parse URL for internal hostnames, credentials, and third-party filtering
 			parsed, err := url.Parse(cleanUrl)
 			if err == nil {
 				hostname := parsed.Hostname()
+				
+				// Filter known third party, non-actionable domains
+				if s.isKnownThirdParty(hostname) {
+					continue
+				}
+
+				indType := "external_url"
+				if rc.TargetBaseDomain != "" && (hostname == rc.TargetBaseDomain || strings.HasSuffix(hostname, "."+rc.TargetBaseDomain)) {
+					indType = "in_scope_url"
+				} else if s.isCloudURL(hostname) {
+					indType = "cloud_url"
+				}
+
+				addFinding(indType, cleanUrl, m[0])
+
 				if hostname != "" {
 					if s.isInternalHost(hostname) {
 						addFinding("internal_hostname", hostname, m[0])
@@ -77,9 +91,12 @@ func (s *NetworkScanner) Scan(documents []*models.JSDocument, rc scanners.RunCon
 				}
 				if parsed.User != nil {
 					if parsed.User.Username() != "" {
-						addFinding("url", fmt.Sprintf("[CREDENTIALS] %s", cleanUrl), m[0])
+						addFinding(indType, fmt.Sprintf("[CREDENTIALS] %s", cleanUrl), m[0])
 					}
 				}
+			} else {
+				// If we can't parse it but it matched regex, add it as external
+				addFinding("external_url", cleanUrl, m[0])
 			}
 		}
 
@@ -87,6 +104,12 @@ func (s *NetworkScanner) Scan(documents []*models.JSDocument, rc scanners.RunCon
 		ipMatches := IpRe.FindAllStringIndex(doc.Text, -1)
 		for _, m := range ipMatches {
 			cleanIp := strings.TrimSpace(doc.Text[m[0]:m[1]])
+			
+			// Validate that it's a real IP address (0-255 range per octet)
+			if net.ParseIP(cleanIp) == nil {
+				continue
+			}
+
 			addFinding("ip", cleanIp, m[0])
 
 			if s.isPrivateIP(cleanIp) {
@@ -108,6 +131,47 @@ func (s *NetworkScanner) isInternalHost(hostname string) bool {
 	}
 	for _, suffix := range InternalHostSuffixes {
 		if strings.HasSuffix(h, suffix) {
+			return true
+		}
+	}
+	return false
+}
+
+func (s *NetworkScanner) isKnownThirdParty(hostname string) bool {
+	h := strings.ToLower(strings.TrimSpace(hostname))
+	knownDomains := []string{
+		"github.com", "w3.org", "datatables.net", "google-analytics.com",
+		"facebook.com", "twitter.com", "cdnjs.cloudflare.com", "bootstrap.com",
+		"jquery.com", "google.com", "fonts.googleapis.com", "unpkg.com",
+		"jsdelivr.net", "stackoverflow.com", "youtube.com", "schema.org",
+		"wordpress.org", "wordpress.com", "drupal.org", "joomla.org",
+		"shopify.com", "wix.com", "squarespace.com", "vimeo.com",
+		"instagram.com", "linkedin.com", "apple.com", "microsoft.com",
+		"hubspot.com", "salesforce.com", "marketo.com",
+		"fontawesome.com", "unsplash.com", "icons8.com", "fliphtml5.com",
+		"shorturl.at", "rgstatic.net", "wikimedia.org", "vuejs.org",
+		"googletagmanager.com", "keka.com",
+	}
+
+	for _, domain := range knownDomains {
+		if h == domain || strings.HasSuffix(h, "."+domain) {
+			return true
+		}
+	}
+	return false
+}
+
+func (s *NetworkScanner) isCloudURL(hostname string) bool {
+	h := strings.ToLower(strings.TrimSpace(hostname))
+	cloudDomains := []string{
+		"amazonaws.com", "core.windows.net", "azureedge.net", 
+		"storage.googleapis.com", "firebaseio.com", "appspot.com", 
+		"digitaloceanspaces.com", "herokuapp.com", "s3.amazonaws.com",
+		"cloudfront.net", "azure.com", "cloudapp.net",
+	}
+
+	for _, domain := range cloudDomains {
+		if h == domain || strings.HasSuffix(h, "."+domain) {
 			return true
 		}
 	}

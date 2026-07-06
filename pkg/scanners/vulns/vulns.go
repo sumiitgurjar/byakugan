@@ -145,7 +145,22 @@ func scanDocument(doc *models.JSDocument) []models.VulnFlag {
 			arg = extractArg(w[1:], ",)")
 		}
 		if arg != "" && !isStaticLiteral(arg) {
-			addFinding("xss", sink, m[0], "medium")
+			// Refined Check for DOM-based XSS False Positives:
+			// Require the presence of a known "tainted source" in the snippet
+			// like location, url, document.cookie, URLSearchParams, window.name, etc.
+			// to avoid flagging every single dynamic DOM manipulation.
+			snippet := strings.ToLower(doc.Snippet(m[0], contextRadius))
+			taintedSources := []string{"location.hash", "location.search", "location.href", "urlsearchparams", "document.cookie", "window.name", "postmessage"}
+			hasTaint := false
+			for _, taint := range taintedSources {
+				if strings.Contains(snippet, taint) {
+					hasTaint = true
+					break
+				}
+			}
+			if hasTaint {
+				addFinding("xss", sink, m[0], "medium")
+			}
 		}
 	}
 
@@ -198,7 +213,13 @@ func scanDocument(doc *models.JSDocument) []models.VulnFlag {
 
 	// 7. Prototype Pollution
 	for _, m := range prototypePollRe.FindAllStringIndex(doc.Text, -1) {
-		addFinding("prototype_pollution", "property_pollution", m[0], "medium")
+		// Refined Check for Prototype Pollution:
+		// Just finding __proto__ is too noisy. We need to check if it's being used 
+		// in a vulnerable pattern, such as assignment or Object.assign merging.
+		snippet := doc.Snippet(m[0], 40) // check small window around the match
+		if strings.Contains(snippet, "=") || strings.Contains(snippet, "Object.assign") || strings.Contains(snippet, "merge(") {
+			addFinding("prototype_pollution", "property_pollution", m[0], "medium")
+		}
 	}
 
 	return findings

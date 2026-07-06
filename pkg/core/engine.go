@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io/fs"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -146,6 +147,8 @@ func (eng *Engine) Run(ctx context.Context) (*models.ScanResult, error) {
 	} else {
 		allTargets := append([]string{eng.Target}, eng.ExtraTargets...)
 		console.PrintStep(fmt.Sprintf("Target: %s (Web Crawling Mode, %d target(s))", eng.Target, len(allTargets)), "+")
+
+
 		console.PrintStep("Crawling site(s) for JS resources...", "+")
 
 		c, err := crawler.NewJSCrawler(eng.HTTPOptions)
@@ -312,6 +315,17 @@ func (eng *Engine) Run(ctx context.Context) (*models.ScanResult, error) {
 		doneThisRun[s.Name()] = make(map[string]bool)
 
 		wg.Add(1)
+		var baseDomain string
+		if parsedUrl, err := url.Parse(eng.Target); err == nil && parsedUrl.Hostname() != "" {
+			parts := strings.Split(parsedUrl.Hostname(), ".")
+			if len(parts) >= 2 {
+				// Just grab the last two parts as a naive base domain for scoping (e.g. c3ihub.org)
+				baseDomain = parts[len(parts)-2] + "." + parts[len(parts)-1]
+			} else {
+				baseDomain = parsedUrl.Hostname()
+			}
+		}
+
 		go func(sc scanners.Scanner, alreadyDone map[string]bool) {
 			defer wg.Done()
 
@@ -323,7 +337,8 @@ func (eng *Engine) Run(ctx context.Context) (*models.ScanResult, error) {
 					doneThisRun[sc.Name()][sha256] = true
 					doneMu.Unlock()
 				},
-				AlreadyDone: alreadyDone,
+				AlreadyDone:      alreadyDone,
+				TargetBaseDomain: baseDomain,
 			}
 			findings := sc.Scan(documents, rc)
 
